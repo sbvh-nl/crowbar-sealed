@@ -1,0 +1,46 @@
+name: publish
+# "Sealed in a public release"
+# "but Mycelia could own this"
+# 「[Opus 5.6] crowbar's release pushes each tree it builds here, sealed for the machines that serve crowbar, as」
+# 「[Opus 5.6] the one commit of the branch incoming: main's for built-main, a -stack branch's for built-<branch>,」
+# 「[Opus 5.6] as the file release names it. It is put there as mycelia asks for it (Ground-Institute/mycelia」
+# 「[Opus 5.6] stands.d, seal.d): the tree, then head naming its commit; the newest twenty trees are kept.」
+on:
+  push:
+    branches: [incoming]
+permissions:
+  contents: write
+concurrency:
+  group: publish
+  cancel-in-progress: false
+jobs:
+  built:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -eu
+          release=$(tr -d '[:space:]' < release)
+          case "$release" in
+            built-main) ;;
+            built-?*-stack) [ -z "$(printf '%s' "${release#built-}" | tr -d 'a-z0-9-')" ] || { echo "publish: $release is no release"; exit 1; } ;;
+            *) echo "publish: $release is no release"; exit 1 ;;
+          esac
+          commit=$(tr -d '[:space:]' < head)
+          tree=crowbar-aarch64-macos-$commit.tar.gz.sealed
+          [ -f "$tree" ] || { echo "publish: no tree of $commit"; exit 1; }
+          [ "$(head -c 16 "$tree")" = "mycelia sealed 1" ] || { echo "publish: $tree is not a sealed tree"; exit 1; }
+          gh release view "$release" >/dev/null \
+            || gh release create "$release" --title "$release" --notes "Trees sealed for the machines that serve the project; head names the commit that stands."
+          gh release upload "$release" --clobber "$tree"
+          gh release upload "$release" --clobber head
+          gh release view "$release" --json assets \
+            --jq '[.assets[] | select(.name | endswith(".sealed"))] | sort_by(.createdAt) | reverse | .[20:][] | .name' \
+            | while read -r old; do gh release delete-asset "$release" "$old" --yes; done
+          echo "publish: $tree on $release, head $commit"
